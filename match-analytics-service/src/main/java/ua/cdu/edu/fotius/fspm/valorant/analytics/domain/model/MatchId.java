@@ -1,0 +1,16 @@
+package ua.cdu.edu.fotius.fspm.valorant.analytics.domain.model;
+
+import java.util.UUID;
+import ua.cdu.edu.fotius.fspm.valorant.analytics.domain.exception.MatchDomainException;
+
+public record MatchId(String value) {
+    public MatchId {
+        if (value == null || value.isBlank()) {
+            throw new MatchDomainException(MatchDomainException.INVALID_MATCH, "Match id is required");
+        }
+    }
+
+    public static MatchId generate() {
+        return new MatchId(UUID.randomUUID().toString());
+    }
+}
