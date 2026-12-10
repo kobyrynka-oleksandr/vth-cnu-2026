@@ -69,10 +69,10 @@ export function prewarmCloudServices() {
     // Warmup the cloud services by calling their health endpoints
     // This is a fire-and-forget call, so we don't need to wait for it
     if (ROSTER_SERVICE && ROSTER_SERVICE !== 'mock') {
-        fetch(`${ROSTER_SERVICE}/health`).catch(() => {});
+        fetch(`${ROSTER_SERVICE}/api/v1/health`).catch(() => {});
     }
     if (ANALYTICS_SERVICE && ANALYTICS_SERVICE !== 'mock') {
-        fetch(`${ANALYTICS_SERVICE}/health`).catch(() => {});
+        fetch(`${ANALYTICS_SERVICE}/api/v1/health`).catch(() => {});
     }
 }
 
@@ -368,6 +368,32 @@ export function renderRosterUI(roster, reason = 'unknown') {
         btn.onclick = () => unarchiveRoster();
         actionsBox.appendChild(btn);
     }
+
+    if (roster._links && roster._links.transfer_captain) {
+        const candidates = members.filter(m => m.playerId && m.playerId !== roster.captainId);
+        if (candidates.length > 0) {
+            const wrap = document.createElement('div');
+            wrap.id = 'transfer-captain';
+            wrap.className = 'flex items-center gap-2';
+            const select = document.createElement('select');
+            select.id = 'transfer-captain-select';
+            select.className = 'bg-gray-900 text-white font-mono text-xs px-2 py-1.5 border border-gray-700';
+            for (const m of candidates) {
+                const opt = document.createElement('option');
+                opt.value = m.playerId;
+                opt.textContent = m.playerTag || m.playerId;
+                select.appendChild(opt);
+            }
+            const btn = document.createElement('button');
+            btn.id = 'transfer-captain-btn';
+            btn.className = 'bg-purple-600 hover:bg-purple-700 text-white font-teko text-lg tracking-wider px-4 py-1.5 clip-button uppercase';
+            btn.textContent = 'TRANSFER CAPTAIN';
+            btn.onclick = () => transferCaptain(roster._links.transfer_captain, select.value);
+            wrap.appendChild(select);
+            wrap.appendChild(btn);
+            actionsBox.appendChild(wrap);
+        }
+    }
 }
 
 function renderAgentCatalog() {
@@ -513,6 +539,56 @@ async function executeHalAction(link) {
         if (res.ok) loadRoster();
     } catch (e) {
         alert("Action execution failed");
+    }
+}
+
+function showActionError(title, message) {
+    const card = document.getElementById('match-result-card');
+    if (!card) return;
+    card.innerHTML = `
+        <div class="p-4 bg-red-950/80 border border-red-500/60 rounded clip-card">
+            <span class="font-teko text-xl text-red-300 uppercase">${title}</span>
+            <div class="text-xs font-mono text-gray-300 mt-1">${message}</div>
+        </div>
+    `;
+}
+
+// Follows the transfer_captain HAL link (never rebuilds the route), then re-GETs the roster
+// so the UI reflects server state (new captain, recomputed _links) instead of local guesses.
+export async function transferCaptain(link, newCaptainId) {
+    const token = localStorage.getItem('jwt_token') || 'mock-jwt-token';
+
+    if (ROSTER_SERVICE === 'mock') {
+        currentRoster.captainId = newCaptainId;
+        currentRoster._links = mockServerLinks(currentRoster);
+        renderRosterUI(currentRoster);
+        return { ok: true, status: 200 };
+    }
+
+    try {
+        const res = await apiFetch(resolveHalUrl(link.href), {
+            method: link.method,
+            headers: {
+                'Content-Type': 'application/json',
+                'X-Player-Id': CURRENT_USER_ID,
+                'Authorization': `Bearer ${token}`
+            },
+            body: JSON.stringify({ newCaptainId })
+        });
+        if (res.ok) {
+            await loadRoster();
+            return { ok: true, status: res.status };
+        }
+        let message = 'Unknown error';
+        try {
+            const body = JSON.parse(await res.text());
+            message = body?.message || message;
+        } catch { /* non-JSON body */ }
+        showActionError(`Transfer Captain Failed (${res.status})`, message);
+        return { ok: false, status: res.status, message };
+    } catch (e) {
+        showActionError('Transfer Captain Failed', e.message || 'Network error');
+        return { ok: false, status: 0, message: e.message };
     }
 }
 

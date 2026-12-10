@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeEach } from 'vitest';
-import { renderRosterUI, isValidMatchResult, resolveHalUrl } from './main.js';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { renderRosterUI, isValidMatchResult, resolveHalUrl, transferCaptain } from './main.js';
 
 describe('HATEOAS UI Contract Tests (ua.cdu.edu.fotius.fspm.valorant)', () => {
     beforeEach(() => {
@@ -131,5 +131,82 @@ describe('resolveHalUrl (follow links, never rebuild routes)', () => {
         const out = resolveHalUrl('/api/v1/rosters/r-101/lock');
         expect(out.endsWith('/api/v1/rosters/r-101/lock')).toBe(true);
         expect(out).not.toBe('/api/v1/rosters/r-101/lock'); // something was prefixed
+    });
+});
+
+describe('transfer_captain (HATEOAS action + Re-GET)', () => {
+    const link = { href: 'http://roster.test/api/v1/rosters/r-101/captain', method: 'PUT' };
+    const rosterAfter = {
+        id: 'r-101', captainId: 'p-002', mapName: 'Ascent', status: 'DRAFT', members: [], _links: {}
+    };
+
+    beforeEach(() => {
+        document.body.innerHTML = `
+            <div id="auth-box"></div><div id="user-select"></div>
+            <div id="roster-header"></div><div id="agents-grid"></div>
+            <div id="hateoas-actions"></div><div id="match-result-card"></div>
+        `;
+        localStorage.setItem('jwt_token', 'test-token');
+    });
+
+    afterEach(() => {
+        vi.unstubAllGlobals();
+        localStorage.clear();
+    });
+
+    it('GIVEN roster with transfer_captain link and other members THEN renders Transfer Captain controls', () => {
+        renderRosterUI({
+            id: 'r-101', captainId: 'p-001', mapName: 'Ascent', status: 'DRAFT',
+            members: [
+                { slot: 1, playerId: 'p-001', playerTag: 'ProGamer#EUW', agentKey: 'jett', roleType: 'DUELIST' },
+                { slot: 2, playerId: 'p-002', playerTag: 'Second#EUW', agentKey: 'sage', roleType: 'SENTINEL' }
+            ],
+            _links: { transfer_captain: { href: '/api/v1/rosters/r-101/captain', method: 'PUT' } }
+        });
+        expect(document.getElementById('transfer-captain-btn')).not.toBeNull();
+        expect(document.querySelectorAll('#transfer-captain-select option')).toHaveLength(1);
+    });
+
+    it('GIVEN roster WITHOUT transfer_captain link THEN does NOT render Transfer Captain button', () => {
+        renderRosterUI({ id: 'r-101', captainId: 'p-001', mapName: 'Ascent', status: 'DRAFT', members: [], _links: {} });
+        expect(document.getElementById('transfer-captain-btn')).toBeNull();
+    });
+
+    it('GIVEN 200 from server THEN sends PUT with newCaptainId and re-GETs the roster', async () => {
+        const fetchMock = vi.fn()
+            .mockResolvedValueOnce({ ok: true, status: 200, text: async () => '' })
+            .mockResolvedValueOnce({ ok: true, status: 200, json: async () => rosterAfter });
+        vi.stubGlobal('fetch', fetchMock);
+
+        const result = await transferCaptain(link, 'p-002');
+
+        expect(result).toEqual({ ok: true, status: 200 });
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        const [putUrl, putOpts] = fetchMock.mock.calls[0];
+        expect(putUrl).toBe(link.href);
+        expect(putOpts.method).toBe('PUT');
+        expect(JSON.parse(putOpts.body)).toEqual({ newCaptainId: 'p-002' });
+        const [getUrl] = fetchMock.mock.calls[1];
+        expect(getUrl).toContain('/api/v1/rosters/r-101');
+    });
+
+    it.each([
+        [400, 'newCaptainId must differ from the current captain ID'],
+        [403, 'Only the captain can transfer captaincy'],
+        [409, 'Roster is LOCKED']
+    ])('GIVEN %i from server THEN shows error, does NOT re-GET', async (status, message) => {
+        const fetchMock = vi.fn().mockResolvedValueOnce({
+            ok: false, status, text: async () => JSON.stringify({ code: 'ERR', message })
+        });
+        vi.stubGlobal('fetch', fetchMock);
+
+        const result = await transferCaptain(link, 'p-002');
+
+        expect(result.ok).toBe(false);
+        expect(result.status).toBe(status);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        const card = document.getElementById('match-result-card').textContent;
+        expect(card).toContain(`(${status})`);
+        expect(card).toContain(message);
     });
 });
